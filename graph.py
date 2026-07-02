@@ -9,6 +9,7 @@ from tools import ToolRegistration, get_registered_tools
 
 START = "__start__"
 END = "__end__"
+EdgeCondition = Callable[[Any], bool]
 
 
 class Graph:
@@ -32,8 +33,10 @@ class Graph:
         self.nodes: dict[str, Any] = {}
         self.edges: dict[str, set[str]] = {START: set(), END: set()}
         self.reverse_edges: dict[str, set[str]] = {START: set(), END: set()}
+        self.edge_conditions: dict[tuple[str, str], EdgeCondition | None] = {}
         self._is_compiled = False
         self._compiled_order: list[str] = []
+        self._topological_index: dict[str, int] = {}
 
     def add_node(self, node_id: str, agent: Any) -> None:
         if not isinstance(node_id, str) or not node_id.strip():
@@ -48,12 +51,20 @@ class Graph:
         self.reverse_edges.setdefault(node_id, set())
         self._is_compiled = False
 
-    def add_edge(self, node1_id: str, node2_id: str) -> None:
+    def add_edge(
+        self,
+        node1_id: str,
+        node2_id: str,
+        condition: EdgeCondition | None = None,
+    ) -> None:
         self._validate_edge_endpoint(node1_id, is_source=True)
         self._validate_edge_endpoint(node2_id, is_source=False)
+        if condition is not None and not callable(condition):
+            raise TypeError("condition must be callable or None")
 
         self.edges.setdefault(node1_id, set()).add(node2_id)
         self.reverse_edges.setdefault(node2_id, set()).add(node1_id)
+        self.edge_conditions[(node1_id, node2_id)] = condition
         self._is_compiled = False
 
     def compile(self) -> None:
@@ -81,6 +92,9 @@ class Graph:
             )
 
         self._compiled_order = self._topological_order()
+        self._topological_index = {
+            node_id: index for index, node_id in enumerate(self._compiled_order)
+        }
         self._is_compiled = True
 
     def invoke(self, messages: Any) -> Any:
@@ -88,10 +102,77 @@ class Graph:
             raise RuntimeError("Graph is not compiled. Call compile() first")
 
         state = messages
-        for node_id in self._compiled_order:
+        active_incoming: dict[str, set[str]] = {}
+        ready: list[str] = []
+        executed: set[str] = set()
+
+        for destination in self._active_next_nodes(START, state):
+            if destination in (START, END):
+                continue
+            active_incoming.setdefault(destination, set()).add(START)
+
+        for node_id in active_incoming:
+            ready.append(node_id)
+
+        ready.sort(key=lambda node: self._topological_index.get(node, float("inf")))
+
+        while ready:
+            node_id = ready.pop(0)
+            if node_id in executed:
+                continue
+
+            if not self._is_node_ready(node_id, active_incoming, executed):
+                continue
+
             state = self._invoke_node(node_id, state)
+            executed.add(node_id)
+
+            for destination in self._active_next_nodes(node_id, state):
+                if destination in (START, END):
+                    continue
+                incoming = active_incoming.setdefault(destination, set())
+                incoming.add(node_id)
+
+            for candidate in active_incoming:
+                if candidate in executed:
+                    continue
+                if self._is_node_ready(candidate, active_incoming, executed):
+                    ready.append(candidate)
+
+            ready.sort(key=lambda node: self._topological_index.get(node, float("inf")))
 
         return state
+
+    def _active_next_nodes(self, source: str, state: Any) -> list[str]:
+        active_targets: list[str] = []
+        for destination in self.edges.get(source, set()):
+            condition = self.edge_conditions.get((source, destination))
+            if condition is None:
+                active_targets.append(destination)
+                continue
+
+            if bool(condition(state)):
+                active_targets.append(destination)
+
+        return active_targets
+
+    @staticmethod
+    def _is_node_ready(
+        node_id: str,
+        active_incoming: dict[str, set[str]],
+        executed: set[str],
+    ) -> bool:
+        incoming = active_incoming.get(node_id)
+        if not incoming:
+            return False
+
+        for predecessor in incoming:
+            if predecessor == START:
+                continue
+            if predecessor not in executed:
+                return False
+
+        return True
 
     def get_node_tools(self, node_id: str) -> list[ToolRegistration]:
         if node_id not in self.nodes:
