@@ -7,8 +7,8 @@ from urllib import error, request
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from messages import Messages
-from tools import ToolRegistration
+from .messages import Messages
+from .tools import ToolRegistration
 
 
 class OpenAIMessage(BaseModel):

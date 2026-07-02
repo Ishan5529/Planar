@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from agent import OpenAIAgentAdapter, define_agent
-from graph import END, START, Graph
-from messages import Messages
-from tools import AITool, get_registered_tools
+from planar.agent import OpenAIAgentAdapter, define_agent
+from planar.graph import END, START, Graph
+from planar.messages import Messages
+from planar.tools import AITool, get_registered_tools
 
 MODEL = "<YOUR_MODEL_NAME>"  # Replace with your actual model name
 API_KEY = "<YOUR_API_KEY>"  # Replace with your actual API key
