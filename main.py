@@ -6,17 +6,30 @@ from typing import Any
 from agent import OpenAIAgentAdapter, define_agent
 from graph import END, START, Graph
 from messages import Messages
+from tools import AITool, get_registered_tools
 
 MODEL = "<YOUR_MODEL_NAME>"  # Replace with your actual model name
 API_KEY = "<YOUR_API_KEY>"  # Replace with your actual API key
 BASE_URL = "<YOUR_BASE_URL>"  # Replace with your actual base URL
 
+@AITool(node=["planner", "summarizer"], tool_description={"name": "time_tool", "description": "Provides the current timestamp in ISO 8601 format."})
+def current_timestamp() -> str:
+    """
+    Get the current timestamp in ISO 8601 format.
+
+    Args:
+        None
+    Returns:
+        str: The current timestamp in ISO 8601 format.
+    """
+    from datetime import datetime
+    return datetime.now().isoformat()
 
 def _run_text(agent: OpenAIAgentAdapter, system_prompt: str, user_prompt: str) -> str:
     msgs = Messages()
     msgs.SystemMessage(system_prompt)
     msgs.UserMessage(user_prompt)
-    return agent.chat_text(messages=msgs)
+    return agent.invoke(messages=msgs)
 
 
 def _parse_sub_questions(raw_text: str, original_question: str) -> list[str]:
@@ -100,18 +113,21 @@ def build_graph(planner_agent: OpenAIAgentAdapter, answer_agent: OpenAIAgentAdap
             f"Original user question:\n{original_question}\n\n"
             f"Sub-answers:\n{answer_block}\n\n"
             "Produce one coherent final answer for the user. "
-            "Be concise but complete, and avoid mentioning internal decomposition."
+            "Be concise but complete, and avoid mentioning internal decomposition. "
+            "You must append the current time to your final answer as 'Timestamp: <value>'."
         )
 
-        final_answer = _run_text(
-            summary_agent,
-            "You synthesize multiple partial answers into one final response.",
-            summary_prompt,
+        msgs = Messages()
+        msgs.SystemMessage(
+            "You synthesize multiple partial answers into one final response. "
         )
+        msgs.UserMessage(summary_prompt)
+
+        final_answer = summary_agent.invoke(messages=msgs, max_tool_round_trips=16)
 
         return {
             **state,
-            "final_answer": final_answer,
+            "final_answer": final_answer
         }
 
     graph.add_node("planner", planner_node)
@@ -133,18 +149,21 @@ def main() -> None:
         model=MODEL,
         messages=Messages(),
         base_url=BASE_URL,
+        tools=get_registered_tools(node="planner"),
     )
     answer_agent = define_agent(
         api_key=API_KEY,
         model=MODEL,
         messages=Messages(),
         base_url=BASE_URL,
+        tools=get_registered_tools(node="answerer"),
     )
     summary_agent = define_agent(
         api_key=API_KEY,
         model=MODEL,
         messages=Messages(),
         base_url=BASE_URL,
+        tools=get_registered_tools(node="summarizer"),
     )
 
     graph = build_graph(planner_agent, answer_agent, summary_agent)
